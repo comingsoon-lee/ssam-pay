@@ -1084,17 +1084,49 @@ function bindEvents() {
   }
 
   // 백업 내보내기
-  DOM.exportBtn.addEventListener('click', () => {
-    const dataStr = store.exportData();
-    const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(dataStr);
+  DOM.exportBtn.addEventListener('click', async () => {
+    try {
+      const dataStr = store.exportData();
+      const exportFileDefaultName = `commute_pay_backup_${currentYear}_${String(currentMonth).padStart(2, '0')}.json`;
+      const blob = new Blob([dataStr], { type: 'application/json;charset=utf-8' });
 
-    const exportFileDefaultName = `commute_pay_backup_${currentYear}_${currentMonth}.json`;
+      const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-    const linkElement = document.createElement('a');
-    linkElement.setAttribute('href', dataUri);
-    linkElement.setAttribute('download', exportFileDefaultName);
-    linkElement.click();
-    showToast('데이터 백업 파일이 다운로드되었습니다.');
+      if (isMobile && typeof File === 'function' && navigator.share && navigator.canShare) {
+        const file = new File([blob], exportFileDefaultName, { type: 'application/json' });
+        if (navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({
+              files: [file],
+              title: '쌤페이 데이터 백업'
+            });
+            showToast('데이터 백업 파일을 내보냈습니다.');
+            return;
+          } catch (shareErr) {
+            if (shareErr && shareErr.name === 'AbortError') {
+              return;
+            }
+            console.warn('Web Share API 실패, 일반 다운로드로 전환:', shareErr);
+          }
+        }
+      }
+
+      const objectUrl = URL.createObjectURL(blob);
+      const linkElement = document.createElement('a');
+      linkElement.href = objectUrl;
+      linkElement.download = exportFileDefaultName;
+      linkElement.style.display = 'none';
+      document.body.appendChild(linkElement);
+      linkElement.click();
+      document.body.removeChild(linkElement);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+
+      showToast('데이터 백업 파일이 다운로드되었습니다.');
+    } catch (err) {
+      console.error('데이터 백업 실패:', err);
+      alert('데이터 백업 파일 생성 중 오류가 발생했습니다.');
+    }
   });
 
   // 백업 불러오기 트리거
