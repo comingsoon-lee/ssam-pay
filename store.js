@@ -32,14 +32,35 @@ export const store = {
   
   // Auth logic
   login() {
-    auth.signInWithPopup(provider).catch(err => alert(err.message));
+    return auth.signInWithPopup(provider).catch(err => {
+      if (!err) return;
+      if (err.code === 'auth/popup-closed-by-user' || err.code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (
+        err.code === 'auth/popup-blocked' ||
+        err.code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        return auth.signInWithRedirect(provider);
+      }
+      alert(err.message);
+    });
   },
   
   logout() {
-    auth.signOut();
+    return auth.signOut();
   },
   
   onAuthStateChanged(callback) {
+    if (typeof auth.getRedirectResult === 'function') {
+      auth.getRedirectResult().catch(err => {
+        console.error('Redirect auth error:', err);
+        if (err && err.message) {
+          alert(err.message);
+        }
+      });
+    }
+
     auth.onAuthStateChanged(user => {
       if (user) {
         this.startSync(() => {
@@ -112,8 +133,14 @@ export const store = {
   },
 
   stopSync() {
-    if (this.unsubSettings) this.unsubSettings();
-    if (this.unsubRecords) this.unsubRecords();
+    if (this.unsubSettings) {
+      this.unsubSettings();
+      this.unsubSettings = null;
+    }
+    if (this.unsubRecords) {
+      this.unsubRecords();
+      this.unsubRecords = null;
+    }
     this.data.records = {};
   },
 
@@ -122,11 +149,16 @@ export const store = {
   },
 
   saveSettings(settings) {
-    const updated = { ...this.data.settings, ...settings };
+    const prevSettings = this.data.settings;
+    const updated = { ...prevSettings, ...settings };
     updated.hourlyRateHistory = this.normalizeHourlyRateHistory(updated.hourlyRateHistory);
     this.data.settings = updated;
-    db.collection('appData').doc('settings').set(updated, { merge: true });
-    return updated;
+    return Promise.resolve(db.collection('appData').doc('settings').set(updated, { merge: true }))
+      .then(() => updated)
+      .catch(err => {
+        this.data.settings = prevSettings;
+        throw err;
+      });
   },
 
   normalizeHourlyRateHistory(history) {
@@ -187,11 +219,11 @@ export const store = {
   },
 
   saveRecord(dateStr, recordData) {
-    db.collection('records').doc(dateStr).set(recordData);
+    return Promise.resolve(db.collection('records').doc(dateStr).set(recordData));
   },
 
   deleteRecord(dateStr) {
-    db.collection('records').doc(dateStr).delete();
+    return Promise.resolve(db.collection('records').doc(dateStr).delete());
   },
 
   isHoliday(dateStr) {
@@ -204,14 +236,23 @@ export const store = {
     return record && record.holidayName ? record.holidayName : '';
   },
 
+  isValidTimeRange(startTimeStr, endTimeStr) {
+    if (!startTimeStr || !endTimeStr) return false;
+    const [startH, startM] = startTimeStr.split(':').map(Number);
+    const [endH, endM] = endTimeStr.split(':').map(Number);
+    if ([startH, startM, endH, endM].some(v => isNaN(v))) return false;
+    return (endH * 60 + endM) > (startH * 60 + startM);
+  },
+
   calculateHours(startTimeStr, endTimeStr) {
     if (!startTimeStr || !endTimeStr) return 0;
     
     const [startH, startM] = startTimeStr.split(':').map(Number);
     const [endH, endM] = endTimeStr.split(':').map(Number);
+    if ([startH, startM, endH, endM].some(v => isNaN(v))) return 0;
     
-    let totalMins = (endH * 60 + endM) - (startH * 60 + startM);
-    if (totalMins < 0) totalMins += 24 * 60; // 다음날로 넘어가는 경우
+    const totalMins = (endH * 60 + endM) - (startH * 60 + startM);
+    if (totalMins <= 0) return 0;
     
     // 분 단위를 10진수 시간 단위로 변환 (예: 30분 -> 0.5시간)
     return Math.round((totalMins / 60) * 100) / 100;
@@ -225,7 +266,7 @@ export const store = {
     const rate = recordRate || dateRate || fallbackRate;
 
     if (!record || !record.morning || !record.afternoon) {
-      return { totalHours: 0, wage: 0, appliedRate: rate };
+      return { totalHours: 0, wage: 0, appliedRate: rate, morningHours: 0, afternoonHours: 0 };
     }
     
     let morningHours = 0;
@@ -235,18 +276,12 @@ export const store = {
       const startTime = record.morning.startTime || activeSettings.defaultMorningStart || '07:00';
       const endTime = record.morning.endTime || activeSettings.defaultMorningEnd || '09:00';
       morningHours = this.calculateHours(startTime, endTime);
-      record.morning.hours = morningHours;
-    } else {
-      record.morning.hours = 0;
     }
 
     if (record.afternoon.status === 'worked') {
       const startTime = record.afternoon.startTime || activeSettings.defaultAfternoonStart || '17:30';
       const endTime = record.afternoon.endTime || activeSettings.defaultAfternoonEnd || '19:30';
       afternoonHours = this.calculateHours(startTime, endTime);
-      record.afternoon.hours = afternoonHours;
-    } else {
-      record.afternoon.hours = 0;
     }
 
     const totalHours = morningHours + afternoonHours;
@@ -255,7 +290,9 @@ export const store = {
     return {
       totalHours,
       wage,
-      appliedRate: rate
+      appliedRate: rate,
+      morningHours,
+      afternoonHours
     };
   },
 
@@ -267,21 +304,49 @@ export const store = {
     return JSON.stringify(data, null, 2);
   },
 
-  importData(jsonString) {
-    try {
-      const data = JSON.parse(jsonString);
-      if (data.settings) {
-        this.saveSettings(data.settings);
-      }
-      if (data.records) {
-        for(const [dateStr, record] of Object.entries(data.records)) {
-          this.saveRecord(dateStr, record);
+  parseBackupData(jsonString) {
+    const data = JSON.parse(jsonString);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('올바른 백업 JSON 형식이 아닙니다.');
+    }
+
+    const hasSettings = data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings);
+    const hasRecords = data.records && typeof data.records === 'object' && !Array.isArray(data.records);
+    if (!hasSettings && !hasRecords) {
+      throw new Error('복원할 설정 또는 근무 기록 데이터가 없습니다.');
+    }
+
+    const validRecords = {};
+    if (hasRecords) {
+      for (const [dateStr, record] of Object.entries(data.records)) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr) && record && typeof record === 'object' && !Array.isArray(record)) {
+          validRecords[dateStr] = record;
         }
       }
-      return true;
-    } catch (e) {
-      console.error('데이터 복구 실패:', e);
-      return false;
     }
+
+    return {
+      settings: hasSettings ? data.settings : null,
+      records: validRecords
+    };
+  },
+
+  async importData(dataOrJsonString) {
+    const parsed = typeof dataOrJsonString === 'string'
+      ? this.parseBackupData(dataOrJsonString)
+      : dataOrJsonString;
+
+    const tasks = [];
+    if (parsed.settings) {
+      tasks.push(this.saveSettings(parsed.settings));
+    }
+    if (parsed.records) {
+      for (const [dateStr, record] of Object.entries(parsed.records)) {
+        tasks.push(this.saveRecord(dateStr, record));
+      }
+    }
+
+    await Promise.all(tasks);
+    return true;
   }
 };

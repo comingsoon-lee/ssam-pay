@@ -70,6 +70,8 @@ const DOM = {
   exportBtn: document.getElementById('exportBtn'),
   importBtn: document.getElementById('importBtn'),
   importFileInput: document.getElementById('importFileInput'),
+  currentUserEmail: document.getElementById('currentUserEmail'),
+  logoutBtn: document.getElementById('logoutBtn'),
 
   // 급여 정산 탭
   transferBox: document.getElementById('transferBox'),
@@ -90,8 +92,19 @@ const DOM = {
   toast: document.getElementById('toast')
 };
 
+// HTML 이스케이프 헬퍼 (innerHTML 주입 시 레이아웃 깨짐 및 XSS 방지)
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // --- 초기화 ---
 let isAppInitialized = false;
+let toastTimer = null;
 
 function init() {
   const settings = store.getSettings();
@@ -130,7 +143,9 @@ function setTheme(theme, save = true) {
   if (save) {
     const settings = store.getSettings();
     if (settings.theme !== theme) {
-      store.saveSettings({ ...settings, theme });
+      store.saveSettings({ ...settings, theme }).catch(err => {
+        console.error('테마 설정 저장 실패:', err);
+      });
     }
   }
 
@@ -150,8 +165,12 @@ function setTheme(theme, save = true) {
 function showToast(message) {
   DOM.toast.textContent = message;
   DOM.toast.classList.add('show');
-  setTimeout(() => {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+  }
+  toastTimer = setTimeout(() => {
     DOM.toast.classList.remove('show');
+    toastTimer = null;
   }, 2000);
 }
 
@@ -237,9 +256,10 @@ function renderCalendar() {
     // 1. 헤더 (날짜 및 공휴일)
     let headerContent = `<span class="day-number">${day}</span>`;
     if (isHoliday) {
+      const safeHolidayName = escapeHtml(holidayName);
       headerContent = `
         <span class="day-number" style="color: #ef4444;">${day}</span>
-        <span class="holiday-name" title="${holidayName}">${holidayName}</span>
+        ${safeHolidayName ? `<span class="holiday-name" title="${safeHolidayName}">${safeHolidayName}</span>` : ''}
       `;
     }
     cellContent += `<div class="cell-header">${headerContent}</div>`;
@@ -264,7 +284,8 @@ function renderCalendar() {
 
       // [메모 상단 배치]
       if (record.note) {
-        bodyContent += `<span class="day-note-badge" title="${record.note}">📝 ${record.note}</span>`;
+        const safeNote = escapeHtml(record.note);
+        bodyContent += `<span class="day-note-badge" title="${safeNote}">📝 ${safeNote}</span>`;
       }
 
       // [급여 중간 배치]
@@ -354,8 +375,10 @@ function openRecordDialog(dateStr) {
   const isHoliday = store.isHoliday(dateStr);
   const holidayName = store.getHolidayName(dateStr);
 
-  if (isHoliday) {
+  if (isHoliday && holidayName) {
     DOM.dialogDateTitle.textContent = `${dateStr} 근무 상세 (${holidayName})`;
+  } else if (isHoliday) {
+    DOM.dialogDateTitle.textContent = `${dateStr} 근무 상세 (공휴일)`;
   } else {
     DOM.dialogDateTitle.textContent = `${dateStr} 근무 상세`;
   }
@@ -491,15 +514,18 @@ function renderRateHistoryList() {
     return;
   }
 
-  DOM.rateHistoryList.innerHTML = history.map(entry => `
-    <div class="rate-history-item">
-      <div class="rate-history-info">
-        <span class="rate-history-date">${entry.effectiveDate} 부터</span>
-        <span class="rate-history-amount">${Number(entry.rate).toLocaleString()}원</span>
+  DOM.rateHistoryList.innerHTML = history.map(entry => {
+    const safeDate = escapeHtml(entry.effectiveDate);
+    return `
+      <div class="rate-history-item">
+        <div class="rate-history-info">
+          <span class="rate-history-date">${safeDate} 부터</span>
+          <span class="rate-history-amount">${Number(entry.rate).toLocaleString()}원</span>
+        </div>
+        <button type="button" class="rate-history-delete-btn" data-effective-date="${safeDate}">삭제</button>
       </div>
-      <button type="button" class="rate-history-delete-btn" data-effective-date="${entry.effectiveDate}">삭제</button>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 
 // --- 급여 정산서 렌더링 (명세서 탭) ---
@@ -538,7 +564,13 @@ function renderReport() {
   } else {
     const calculatedRows = sortedDates.map(dateStr => {
       const record = records[dateStr];
-      const { totalHours: dayHours, wage: dayWage, appliedRate } = store.calculateDailyWage(record, null, settings, dateStr);
+      const {
+        totalHours: dayHours,
+        wage: dayWage,
+        appliedRate,
+        morningHours,
+        afternoonHours
+      } = store.calculateDailyWage(record, null, settings, dateStr);
 
       totalWage += dayWage;
       totalHours += dayHours;
@@ -546,12 +578,12 @@ function renderReport() {
         appliedRatesSet.add(appliedRate);
       }
 
-      return { dateStr, record, dayHours, dayWage, appliedRate };
+      return { dateStr, record, dayHours, dayWage, appliedRate, morningHours, afternoonHours };
     });
 
     const hasMultipleRates = appliedRatesSet.size > 1;
 
-    calculatedRows.forEach(({ dateStr, record, dayHours, dayWage, appliedRate }) => {
+    calculatedRows.forEach(({ dateStr, record, dayHours, dayWage, appliedRate, morningHours, afternoonHours }) => {
       const dayNum = dateStr.split('-')[2];
       const dayOfWeekNames = ['일', '월', '화', '수', '목', '금', '토'];
       const dayOfWeek = dayOfWeekNames[new Date(currentYear, currentMonth - 1, Number(dayNum)).getDay()];
@@ -566,16 +598,17 @@ function renderReport() {
         return `-`;
       };
 
-      const morningText = getStatusText(record.morning.status, record.morning.hours);
-      const afternoonText = getStatusText(record.afternoon.status, record.afternoon.hours);
+      const morningText = getStatusText(record.morning.status, morningHours);
+      const afternoonText = getStatusText(record.afternoon.status, afternoonHours);
       const statusDesc = `등원:${morningText} / 하원:${afternoonText}`;
+      const safeNote = record.note ? escapeHtml(record.note) : '';
 
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td>${dayNum}일<span style="font-size:0.75rem; color:${isWeekend ? '#ef4444' : 'var(--text-muted)'}; margin-left:2px;">(${dayOfWeek})</span></td>
         <td style="line-height: 1.25;">
           <span style="font-size:0.75rem; letter-spacing:-0.5px;">${statusDesc}</span>
-          ${record.note ? `<div style="font-size:0.65rem; color:var(--text-muted); margin-top:2px; line-height:1.1;">↳ ${record.note}</div>` : ''}
+          ${safeNote ? `<div style="font-size:0.65rem; color:var(--text-muted); margin-top:2px; line-height:1.1;">↳ ${safeNote}</div>` : ''}
         </td>
         <td style="text-align: center;">${dayHours > 0 ? dayHours : '-'}</td>
         <td class="text-right">
@@ -736,10 +769,20 @@ function bindEvents() {
   }
 
   // 근무 기록 저장
-  DOM.recordForm.addEventListener('submit', (e) => {
+  DOM.recordForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const record = getRecordFromForm();
     const settings = store.getSettings();
+
+    if (record.morning.status === 'worked' && !store.isValidTimeRange(record.morning.startTime, record.morning.endTime)) {
+      alert('오전 등원 퇴근 시간은 출근 시간보다 늦어야 합니다.');
+      return;
+    }
+    if (record.afternoon.status === 'worked' && !store.isValidTimeRange(record.afternoon.startTime, record.afternoon.endTime)) {
+      alert('오후 하원 퇴근 시간은 출근 시간보다 늦어야 합니다.');
+      return;
+    }
+
     const existingRecord = store.getRecord(selectedDateStr);
     const fallbackRate = (existingRecord && Number(existingRecord.appliedHourlyRate) > 0)
       ? Number(existingRecord.appliedHourlyRate)
@@ -758,33 +801,53 @@ function bindEvents() {
     record.appliedHourlyRate = appliedRate; // 당시 적용 시급 이력 보존
 
     // 계산된 값을 포함하여 최종 저장
-    const { totalHours, wage } = store.calculateDailyWage(record, appliedRate, settings, selectedDateStr);
+    const { totalHours, wage, morningHours, afternoonHours } = store.calculateDailyWage(record, appliedRate, settings, selectedDateStr);
+    record.morning.hours = morningHours;
+    record.afternoon.hours = afternoonHours;
     record.dailyTotalHours = totalHours;
     record.dailyWage = wage;
 
-    store.saveRecord(selectedDateStr, record);
-    DOM.recordDialog.close();
-    renderCalendar();
-    showToast('저장되었습니다.');
+    try {
+      await store.saveRecord(selectedDateStr, record);
+      DOM.recordDialog.close();
+      renderCalendar();
+      showToast('저장되었습니다.');
+    } catch (err) {
+      console.error('근무 기록 저장 실패:', err);
+      alert('근무 기록 저장에 실패했습니다. 네트워크 연결 또는 권한을 확인해 주세요.');
+    }
   });
 
   // 근무 기록 삭제
-  DOM.deleteRecordBtn.addEventListener('click', () => {
+  DOM.deleteRecordBtn.addEventListener('click', async () => {
     if (confirm('해당 날짜의 기록을 삭제하시겠습니까?')) {
-      store.deleteRecord(selectedDateStr);
-      DOM.recordDialog.close();
-      renderCalendar();
-      showToast('삭제되었습니다.');
+      try {
+        await store.deleteRecord(selectedDateStr);
+        DOM.recordDialog.close();
+        renderCalendar();
+        showToast('삭제되었습니다.');
+      } catch (err) {
+        console.error('근무 기록 삭제 실패:', err);
+        alert('근무 기록 삭제에 실패했습니다. 네트워크 연결 또는 권한을 확인해 주세요.');
+      }
     }
   });
 
   // 설정 폼 저장
-  DOM.settingsForm.addEventListener('submit', (e) => {
+  DOM.settingsForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const rate = Number(DOM.hourlyRate.value);
 
     if (isNaN(rate) || rate <= 0) {
       alert('올바른 시급을 입력해 주세요. (예: 13000)');
+      return;
+    }
+    if (!store.isValidTimeRange(DOM.defaultMorningStart.value, DOM.defaultMorningEnd.value)) {
+      alert('등원 표준 퇴근 시간은 출근 시간보다 늦어야 합니다.');
+      return;
+    }
+    if (!store.isValidTimeRange(DOM.defaultAfternoonStart.value, DOM.defaultAfternoonEnd.value)) {
+      alert('하원 표준 퇴근 시간은 출근 시간보다 늦어야 합니다.');
       return;
     }
 
@@ -799,13 +862,18 @@ function bindEvents() {
       accountNumber: DOM.accountNumber.value
     };
 
-    store.saveSettings(data);
-    showToast('기본 설정이 저장되었습니다.');
+    try {
+      await store.saveSettings(data);
+      showToast('기본 설정이 저장되었습니다.');
+    } catch (err) {
+      console.error('기본 설정 저장 실패:', err);
+      alert('기본 설정 저장에 실패했습니다. 네트워크 연결 또는 권한을 확인해 주세요.');
+    }
   });
 
   // 시급 변경 이력 추가
   if (DOM.addRateHistoryBtn) {
-    DOM.addRateHistoryBtn.addEventListener('click', () => {
+    DOM.addRateHistoryBtn.addEventListener('click', async () => {
       const effectiveDate = DOM.rateHistoryDate ? DOM.rateHistoryDate.value.trim() : '';
       const rate = DOM.rateHistoryAmount ? Number(DOM.rateHistoryAmount.value) : 0;
 
@@ -824,52 +892,59 @@ function bindEvents() {
         { effectiveDate, rate }
       ]);
 
-      const updatedSettings = store.saveSettings({ hourlyRateHistory: nextHistory });
+      try {
+        const updatedSettings = await store.saveSettings({ hourlyRateHistory: nextHistory });
 
-      // 해당 적용 시작일 이후 이미 입력된 기록이 있는 경우 선택적 일괄 반영
-      const allRecords = store.getAllRecords();
-      const affectedDates = Object.keys(allRecords).filter(dateStr => {
-        if (dateStr < effectiveDate) return false;
-        const record = allRecords[dateStr];
-        const expectedRate = store.getHourlyRateForDate(dateStr, updatedSettings);
-        return Number(record.appliedHourlyRate) !== expectedRate;
-      }).sort();
+        // 해당 적용 시작일 이후 이미 입력된 기록이 있는 경우 선택적 일괄 반영
+        const allRecords = store.getAllRecords();
+        const affectedDates = Object.keys(allRecords).filter(dateStr => {
+          if (dateStr < effectiveDate) return false;
+          const record = allRecords[dateStr];
+          const expectedRate = store.getHourlyRateForDate(dateStr, updatedSettings);
+          return Number(record.appliedHourlyRate) !== expectedRate;
+        }).sort();
 
-      if (affectedDates.length > 0) {
-        const shouldUpdateExisting = confirm(
-          `${effectiveDate} 이후 이미 입력된 기록 ${affectedDates.length}건이 있습니다.\n변경된 시급 기준을 해당 기존 기록에도 일괄 반영할까요?`
-        );
-        if (shouldUpdateExisting) {
-          affectedDates.forEach(dateStr => {
-            const orig = allRecords[dateStr];
-            const expectedRate = store.getHourlyRateForDate(dateStr, updatedSettings);
-            const updatedRecord = {
-              ...orig,
-              morning: { ...orig.morning },
-              afternoon: { ...orig.afternoon },
-              appliedHourlyRate: expectedRate
-            };
-            const { totalHours, wage } = store.calculateDailyWage(updatedRecord, expectedRate, updatedSettings, dateStr);
-            updatedRecord.dailyTotalHours = totalHours;
-            updatedRecord.dailyWage = wage;
-            store.saveRecord(dateStr, updatedRecord);
-          });
+        if (affectedDates.length > 0) {
+          const shouldUpdateExisting = confirm(
+            `${effectiveDate} 이후 이미 입력된 기록 ${affectedDates.length}건이 있습니다.\n변경된 시급 기준을 해당 기존 기록에도 일괄 반영할까요?`
+          );
+          if (shouldUpdateExisting) {
+            await Promise.all(affectedDates.map(dateStr => {
+              const orig = allRecords[dateStr];
+              const expectedRate = store.getHourlyRateForDate(dateStr, updatedSettings);
+              const updatedRecord = {
+                ...orig,
+                morning: { ...orig.morning },
+                afternoon: { ...orig.afternoon },
+                appliedHourlyRate: expectedRate
+              };
+              const { totalHours, wage, morningHours, afternoonHours } = store.calculateDailyWage(updatedRecord, expectedRate, updatedSettings, dateStr);
+              updatedRecord.morning.hours = morningHours;
+              updatedRecord.afternoon.hours = afternoonHours;
+              updatedRecord.dailyTotalHours = totalHours;
+              updatedRecord.dailyWage = wage;
+              return store.saveRecord(dateStr, updatedRecord);
+            }));
+          }
         }
+
+        if (DOM.rateHistoryDate) DOM.rateHistoryDate.value = '';
+        if (DOM.rateHistoryAmount) DOM.rateHistoryAmount.value = '';
+
+        renderRateHistoryList();
+        renderCalendar();
+        if (activeTab === 'report') renderReport();
+        showToast('시급 변경 이력이 저장되었습니다.');
+      } catch (err) {
+        console.error('시급 변경 이력 저장 실패:', err);
+        alert('시급 변경 이력 저장에 실패했습니다. 네트워크 연결 또는 권한을 확인해 주세요.');
       }
-
-      if (DOM.rateHistoryDate) DOM.rateHistoryDate.value = '';
-      if (DOM.rateHistoryAmount) DOM.rateHistoryAmount.value = '';
-
-      renderRateHistoryList();
-      renderCalendar();
-      if (activeTab === 'report') renderReport();
-      showToast('시급 변경 이력이 저장되었습니다.');
     });
   }
 
   // 시급 변경 이력 삭제
   if (DOM.rateHistoryList) {
-    DOM.rateHistoryList.addEventListener('click', (e) => {
+    DOM.rateHistoryList.addEventListener('click', async (e) => {
       const deleteBtn = e.target.closest('.rate-history-delete-btn');
       if (!deleteBtn) return;
 
@@ -879,11 +954,16 @@ function bindEvents() {
       if (confirm(`${targetDate} 시급 변경 이력을 삭제하시겠습니까?\n(이미 저장된 과거 기록의 시급은 유지됩니다.)`)) {
         const currentHistory = store.normalizeHourlyRateHistory(store.getSettings().hourlyRateHistory);
         const nextHistory = currentHistory.filter(item => item.effectiveDate !== targetDate);
-        store.saveSettings({ hourlyRateHistory: nextHistory });
-        renderRateHistoryList();
-        renderCalendar();
-        if (activeTab === 'report') renderReport();
-        showToast('시급 변경 이력이 삭제되었습니다.');
+        try {
+          await store.saveSettings({ hourlyRateHistory: nextHistory });
+          renderRateHistoryList();
+          renderCalendar();
+          if (activeTab === 'report') renderReport();
+          showToast('시급 변경 이력이 삭제되었습니다.');
+        } catch (err) {
+          console.error('시급 변경 이력 삭제 실패:', err);
+          alert('시급 변경 이력 삭제에 실패했습니다. 네트워크 연결 또는 권한을 확인해 주세요.');
+        }
       }
     });
   }
@@ -1024,21 +1104,49 @@ function bindEvents() {
 
   DOM.importFileInput.addEventListener('change', (e) => {
     const file = e.target.files[0];
+    // 같은 파일을 다시 선택할 수 있도록 즉시 입력값 초기화
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
-      const result = store.importData(event.target.result);
-      if (result) {
+    reader.onload = async (event) => {
+      try {
+        const parsed = store.parseBackupData(event.target.result);
+        const recordCount = Object.keys(parsed.records || {}).length;
+        const confirmMsg = `백업 파일의 데이터(근무 기록 ${recordCount}건${parsed.settings ? ', 기본 설정 포함' : ''})를 복원하시겠습니까?\n동일한 날짜의 기존 기록과 설정이 덮어쓰기됩니다.`;
+        if (!confirm(confirmMsg)) {
+          return;
+        }
+
+        await store.importData(parsed);
         showToast('데이터가 성공적으로 복원되었습니다.');
         renderCalendar();
+        if (activeTab === 'report') renderReport();
         if (activeTab === 'settings') loadSettingsToForm();
-      } else {
-        alert('데이터 복원에 실패했습니다. 올바른 JSON 백업 파일인지 확인해 주세요.');
+      } catch (err) {
+        console.error('데이터 복원 실패:', err);
+        alert('데이터 복원에 실패했습니다. 올바른 JSON 백업 파일인지, 네트워크 연결이 정상인지 확인해 주세요.');
       }
+    };
+    reader.onerror = () => {
+      alert('백업 파일을 읽는 중 오류가 발생했습니다.');
     };
     reader.readAsText(file);
   });
+
+  // 로그아웃
+  if (DOM.logoutBtn) {
+    DOM.logoutBtn.addEventListener('click', async () => {
+      if (confirm('로그아웃하시겠습니까?')) {
+        try {
+          await store.logout();
+        } catch (err) {
+          console.error('로그아웃 실패:', err);
+          alert('로그아웃 중 오류가 발생했습니다.');
+        }
+      }
+    });
+  }
 }
 
 // 클립보드 복사 헬퍼 함수 (Secure Context가 아닌 모바일 HTTP 환경 대응 폴백 포함)
@@ -1095,7 +1203,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (user) {
       if (loginOverlay) loginOverlay.style.display = 'none';
       if (appContainer) appContainer.style.display = 'block';
+      if (DOM.currentUserEmail) DOM.currentUserEmail.textContent = user.email || user.displayName || '로그인됨';
     } else {
+      if (DOM.recordDialog && DOM.recordDialog.open) {
+        DOM.recordDialog.close();
+      }
+      if (DOM.currentUserEmail) DOM.currentUserEmail.textContent = '-';
       if (loginOverlay) loginOverlay.style.display = 'flex';
       if (appContainer) appContainer.style.display = 'none';
     }

@@ -1,11 +1,13 @@
-const CACHE_NAME = 'commute-pay-v9';
+const CACHE_NAME = 'commute-pay-v10';
 const ASSETS = [
   './',
   './index.html',
   './style.css',
+  './config.js',
   './store.js',
   './app.js',
   './manifest.json',
+  './icon-192.png',
   './icon-512.png'
 ];
 
@@ -37,29 +39,24 @@ self.addEventListener('activate', (e) => {
   self.clients.claim();
 });
 
-// 캐시 우선, 네트워크 폴백 전략
+// 동일 출처 GET 요청에 한해 네트워크 우선(오프라인 시 캐시 폴백) 전략 적용
 self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET') return;
+
+  const url = new URL(e.request.url);
+  if (url.origin !== self.location.origin) return;
+
   e.respondWith(
-    caches.match(e.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        return cachedResponse;
-      }
-      return fetch(e.request).then((response) => {
-        // 유효한 응답이 아닌 경우 캐싱하지 않고 반환
-        if (!response || response.status !== 200 || response.type !== 'basic') {
-          return response;
+    fetch(e.request)
+      .then((response) => {
+        if (response && response.status === 200 && response.type === 'basic') {
+          const responseToCache = response.clone();
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(e.request, responseToCache);
+          });
         }
-        
-        // 동적 캐싱 (원하는 경우 주석 해제하여 활성화)
-        /*
-        const responseToCache = response.clone();
-        caches.open(CACHE_NAME).then((cache) => {
-          cache.put(e.request, responseToCache);
-        });
-        */
-        
         return response;
-      });
-    })
+      })
+      .catch(() => caches.match(e.request))
   );
 });
