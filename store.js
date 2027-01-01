@@ -12,6 +12,7 @@ const provider = new firebase.auth.GoogleAuthProvider();
 const DEFAULT_SETTINGS = {
   teacherName: '김OO 선생님',
   hourlyRate: 13000,
+  hourlyRateHistory: [],
   defaultMorningStart: '07:00',
   defaultMorningEnd: '09:00',
   defaultAfternoonStart: '17:30',
@@ -77,8 +78,9 @@ export const store = {
         if (isNaN(rate) || rate <= 0) {
           this.data.settings.hourlyRate = DEFAULT_SETTINGS.hourlyRate;
         }
+        this.data.settings.hourlyRateHistory = this.normalizeHourlyRateHistory(this.data.settings.hourlyRateHistory);
       } else {
-        this.data.settings = { ...DEFAULT_SETTINGS };
+        this.data.settings = { ...DEFAULT_SETTINGS, hourlyRateHistory: [] };
       }
       settingsLoaded = true;
       checkReady();
@@ -121,8 +123,47 @@ export const store = {
 
   saveSettings(settings) {
     const updated = { ...this.data.settings, ...settings };
+    updated.hourlyRateHistory = this.normalizeHourlyRateHistory(updated.hourlyRateHistory);
+    this.data.settings = updated;
     db.collection('appData').doc('settings').set(updated, { merge: true });
     return updated;
+  },
+
+  normalizeHourlyRateHistory(history) {
+    if (!Array.isArray(history)) return [];
+    const map = new Map();
+    history.forEach(item => {
+      if (!item || typeof item.effectiveDate !== 'string') return;
+      const effectiveDate = item.effectiveDate.trim();
+      const rate = Number(item.rate);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate) || isNaN(rate) || rate <= 0) return;
+      map.set(effectiveDate, rate);
+    });
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([effectiveDate, rate]) => ({ effectiveDate, rate }));
+  },
+
+  getHourlyRateForDate(dateStr, settings) {
+    const activeSettings = settings || this.getSettings();
+    const baseRate = Number(activeSettings.hourlyRate) || DEFAULT_SETTINGS.hourlyRate;
+    const history = this.normalizeHourlyRateHistory(activeSettings.hourlyRateHistory);
+
+    if (dateStr && history.length > 0) {
+      let matchedRate = null;
+      for (const entry of history) {
+        if (entry.effectiveDate <= dateStr) {
+          matchedRate = entry.rate;
+        } else {
+          break;
+        }
+      }
+      if (matchedRate !== null) {
+        return matchedRate;
+      }
+    }
+
+    return baseRate;
   },
 
   getAllRecords() {
@@ -176,13 +217,16 @@ export const store = {
     return Math.round((totalMins / 60) * 100) / 100;
   },
 
-  calculateDailyWage(record, hourlyRate, settings) {
-    if (!record || !record.morning || !record.afternoon) {
-      return { totalHours: 0, wage: 0 };
-    }
-
+  calculateDailyWage(record, hourlyRate, settings, dateStr = null) {
     const activeSettings = settings || this.getSettings();
-    const rate = Number(record.appliedHourlyRate) || Number(hourlyRate) || Number(activeSettings.hourlyRate) || 13000;
+    const recordRate = record && Number(record.appliedHourlyRate) > 0 ? Number(record.appliedHourlyRate) : 0;
+    const dateRate = dateStr ? this.getHourlyRateForDate(dateStr, activeSettings) : 0;
+    const fallbackRate = Number(hourlyRate) > 0 ? Number(hourlyRate) : (Number(activeSettings.hourlyRate) || DEFAULT_SETTINGS.hourlyRate);
+    const rate = recordRate || dateRate || fallbackRate;
+
+    if (!record || !record.morning || !record.afternoon) {
+      return { totalHours: 0, wage: 0, appliedRate: rate };
+    }
     
     let morningHours = 0;
     let afternoonHours = 0;
@@ -210,7 +254,8 @@ export const store = {
 
     return {
       totalHours,
-      wage
+      wage,
+      appliedRate: rate
     };
   },
 

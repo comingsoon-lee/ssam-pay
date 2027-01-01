@@ -197,6 +197,7 @@
           <div class="form-group">
             <label class="form-label" for="hourlyRate">기본 시급 (원)</label>
             <input type="number" id="hourlyRate" name="hourlyRate" placeholder="예: 13000">
+            <p class="form-hint">시급 변경 이력 이전의 날짜나 기본값으로 적용됩니다.</p>
           </div>
 
           <div style="display:flex; gap:10px; width: 100%;">
@@ -233,6 +234,30 @@
 
           <button type="submit" class="btn btn-primary" style="margin-top:10px; width:100%;">설정 저장하기</button>
         </form>
+      </div>
+
+      <!-- 시급 변경 이력 (날짜별 적용) -->
+      <div class="card">
+        <h2 style="font-size: 1.1rem; font-weight:700; margin-bottom:8px;">시급 변경 이력 (날짜별 적용)</h2>
+        <p style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom:14px;">
+          특정 날짜부터 시급을 인상할 때 등록해두면, 이전 날짜 기록에는 영향을 주지 않고 해당 날짜부터 새 시급이 자동 적용됩니다.
+        </p>
+
+        <div class="rate-history-form">
+          <div class="form-group" style="margin-bottom:0; flex: 1.15;">
+            <label class="form-label" for="rateHistoryDate">적용 시작일</label>
+            <input type="date" id="rateHistoryDate">
+          </div>
+          <div class="form-group" style="margin-bottom:0; flex: 1;">
+            <label class="form-label" for="rateHistoryAmount">적용 시급 (원)</label>
+            <input type="number" id="rateHistoryAmount" placeholder="예: 14000" min="1">
+          </div>
+          <button type="button" class="btn btn-primary rate-history-add-btn" id="addRateHistoryBtn">추가</button>
+        </div>
+
+        <div class="rate-history-list" id="rateHistoryList">
+          <!-- JS로 동적 생성됨 -->
+        </div>
       </div>
 
       <!-- 백업 및 데이터 관리 -->
@@ -376,6 +401,15 @@
       <div class="form-group">
         <label class="form-label" for="dailyNote">메모 (특이사항)</label>
         <input type="text" id="dailyNote" name="dailyNote" placeholder="예: 30분 연장 근무, 조기 퇴근 등">
+      </div>
+
+      <!-- 적용 시급 -->
+      <div class="form-group">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+          <label class="form-label" for="recordHourlyRate" style="margin-bottom:0;">적용 시급 (원)</label>
+          <button type="button" class="rate-reset-btn" id="applyDateRateBtn" style="display:none;"></button>
+        </div>
+        <input type="number" id="recordHourlyRate" name="recordHourlyRate" min="1" placeholder="예: 13000">
       </div>
 
       <!-- 일당 실시간 요약 -->

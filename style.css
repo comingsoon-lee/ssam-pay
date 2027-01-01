@@ -517,6 +517,8 @@ dialog {
   border-radius: var(--radius-lg);
   padding: 24px;
   max-width: 90%;
+  max-height: 90vh;
+  overflow-y: auto;
   width: 420px;
   box-shadow: var(--shadow-lg);
   position: fixed;
@@ -571,6 +573,12 @@ dialog::backdrop {
   font-weight: 600;
   color: var(--text-secondary);
   margin-bottom: 6px;
+}
+
+.form-hint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-top: 5px;
 }
 
 .status-selector {
@@ -636,6 +644,7 @@ input[type="time"] {
 }
 
 input[type="time"],
+input[type="date"],
 input[type="text"],
 input[type="number"],
 select {
@@ -654,10 +663,110 @@ select {
 }
 
 input[type="time"]:focus,
+input[type="date"]:focus,
 input[type="text"]:focus,
 input[type="number"]:focus,
 select:focus {
   border-color: var(--color-primary);
+}
+
+/* 시급 변경 이력 UI */
+.rate-history-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.rate-history-add-btn {
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  white-space: nowrap;
+}
+
+.rate-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rate-history-empty {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 12px;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+}
+
+.rate-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+}
+
+.rate-history-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+}
+
+.rate-history-date {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.rate-history-amount {
+  font-weight: 700;
+  color: var(--color-success);
+}
+
+.rate-history-delete-btn {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: var(--font-primary);
+}
+
+.rate-reset-btn {
+  background: rgba(99, 102, 241, 0.14);
+  color: var(--color-primary);
+  border: 1px solid rgba(99, 102, 241, 0.3);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: var(--font-primary);
+}
+
+.report-rate-note {
+  font-size: 0.65rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+@media (max-width: 480px) {
+  .rate-history-form {
+    flex-wrap: wrap;
+  }
+
+  .rate-history-add-btn {
+    width: 100%;
+  }
 }
 
 .dialog-footer {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'commute-pay-v8';
+const CACHE_NAME = 'commute-pay-v9';
 const ASSETS = [
   './',
   './index.html',
